@@ -1,0 +1,291 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta name="x-poe-datastore-behavior" content="local_only"><meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://code.jquery.com https://unpkg.com https://d3js.org https://threejs.org https://cdn.plot.ly https://stackpath.bootstrapcdn.com https://maps.googleapis.com https://cdn.tailwindcss.com https://ajax.googleapis.com https://kit.fontawesome.com https://cdn.datatables.net https://maxcdn.bootstrapcdn.com https://code.highcharts.com https://tako-static-assets-production.s3.amazonaws.com https://www.youtube.com https://fonts.googleapis.com https://fonts.gstatic.com https://pfst.cf2.poecdn.net https://puc.poecdn.net https://i.imgur.com https://wikimedia.org https://*.icons8.com https://*.giphy.com https://picsum.photos https://images.unsplash.com; frame-src 'self' https://www.youtube.com https://trytako.com; child-src 'self'; manifest-src 'self'; worker-src 'self'; upgrade-insecure-requests; block-all-mixed-content;">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>高阶 MAU 留存拟合模型</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            background-color: #f0f2f5;
+            color: #333;
+            padding: 20px;
+            max-width: 800px;
+            margin: 0 auto;
+        }
+        .card {
+            background: white;
+            padding: 25px;
+            border-radius: 12px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.05);
+            margin-bottom: 20px;
+        }
+        h2, h3 { margin-top: 0; color: #2c3e50; }
+        .control-group {
+            margin-bottom: 15px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .control-group label { flex: 1; font-weight: 500; }
+        .control-group input[type="range"] { flex: 2; margin: 0 15px; }
+        .control-group .val { width: 50px; text-align: right; font-weight: bold; color: #3498db; }
+        
+        .result-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
+            margin-top: 20px;
+        }
+        .metric-box {
+            background: #f8f9fa;
+            padding: 15px;
+            border-radius: 8px;
+            text-align: center;
+            border: 1px solid #e9ecef;
+        }
+        .metric-title { font-size: 0.85em; color: #666; margin-bottom: 5px; }
+        .metric-value { font-size: 1.8em; font-weight: 800; color: #2c3e50; }
+        .highlight { color: #e74c3c; }
+        
+        canvas { max-height: 300px; width: 100%; }
+        
+        .info-text {
+            font-size: 0.9em;
+            color: #666;
+            background: #eef2f7;
+            padding: 15px;
+            border-radius: 6px;
+            margin-top: 15px;
+            line-height: 1.5;
+        }
+    </style>
+</head>
+<body>
+
+    <h2>MAU 次月留存精准测算 (拟合版)</h2>
+
+    <div class="card">
+        <h3>1. 定义新用户留存曲线 (Power Law)</h3>
+        <div class="control-group">
+            <label>次日留存 (Day 1)</label>
+            <input type="range" id="r1" min="10" max="80" value="40">
+            <span class="val" id="r1Val">40%</span>
+        </div>
+        <div class="control-group">
+            <label>7日留存 (Day 7)</label>
+            <input type="range" id="r7" min="5" max="60" value="20">
+            <span class="val" id="r7Val">20%</span>
+        </div>
+        <div class="control-group">
+            <label>30日留存 (Day 30)</label>
+            <input type="range" id="r30" min="1" max="40" value="10">
+            <span class="val" id="r30Val">10%</span>
+        </div>
+        <div style="font-size: 0.8em; color: #999; text-align: right;">*若曲线无法拟合(如R7&gt;R1)，将自动修正</div>
+        
+        <div style="margin-top: 20px;">
+            <canvas id="retentionChart"></canvas>
+        </div>
+    </div>
+
+    <div class="card">
+        <h3>2. 大盘参数设定</h3>
+        <div class="control-group">
+            <label>本月新用户占比 (买量力度)</label>
+            <input type="range" id="newRatio" min="0" max="100" value="30">
+            <span class="val" id="newRatioVal">30%</span>
+        </div>
+        <div class="control-group">
+            <label>老用户次月留存率</label>
+            <input type="range" id="oldRet" min="60" max="99" value="85">
+            <span class="val" id="oldRetVal">85%</span>
+        </div>
+    </div>
+
+    <div class="card">
+        <h3>3. 测算结果</h3>
+        <div class="result-grid">
+            <div class="metric-box" style="background: #e8f6f3; border-color: #d1f2eb;">
+                <div class="metric-title">拟合出的<br>新用户次月留存率</div>
+                <div class="metric-value highlight" id="calcNewUserRet">--%</div>
+            </div>
+            <div class="metric-box" style="background: #ebf5fb; border-color: #d6eaf8;">
+                <div class="metric-title">最终预测<br>MAU 次月留存率</div>
+                <div class="metric-value" id="calcTotalRet">--%</div>
+            </div>
+        </div>
+        <div class="info-text" id="analysisText">
+            <!-- Analysis will be injected here -->
+        </div>
+    </div>
+
+<script>
+    // Elements
+    const inputs = {
+        r1: document.getElementById('r1'),
+        r7: document.getElementById('r7'),
+        r30: document.getElementById('r30'),
+        newRatio: document.getElementById('newRatio'),
+        oldRet: document.getElementById('oldRet')
+    };
+    const displays = {
+        r1: document.getElementById('r1Val'),
+        r7: document.getElementById('r7Val'),
+        r30: document.getElementById('r30Val'),
+        newRatio: document.getElementById('newRatioVal'),
+        oldRet: document.getElementById('oldRetVal'),
+        calcNew: document.getElementById('calcNewUserRet'),
+        calcTotal: document.getElementById('calcTotalRet'),
+        analysis: document.getElementById('analysisText')
+    };
+
+    let chartInstance = null;
+
+    // Power Law Fitting: y = a * x^b
+    // We use Log-Log Least Squares to find a and b based on 3 points
+    function fitPowerLaw(p1, p7, p30) {
+        const x = [1, 7, 30];
+        const y = [p1, p7, p30];
+        
+        const logX = x.map(Math.log);
+        const logY = y.map(Math.log);
+        
+        const n = 3;
+        const sumLogX = logX.reduce((a, b) => a + b, 0);
+        const sumLogY = logY.reduce((a, b) => a + b, 0);
+        const sumLogXLogY = logX.map((v, i) => v * logY[i]).reduce((a, b) => a + b, 0);
+        const sumLogX2 = logX.map(v => v * v).reduce((a, b) => a + b, 0);
+        
+        const b = (n * sumLogXLogY - sumLogX * sumLogY) / (n * sumLogX2 - sumLogX * sumLogX);
+        const a = Math.exp((sumLogY - b * sumLogX) / n);
+        
+        return { a, b };
+    }
+
+    function calculateRetention(day, a, b) {
+        if (day < 1) return 1;
+        let ret = a * Math.pow(day, b);
+        if (ret > 1) ret = 1; 
+        return ret;
+    }
+
+    function update() {
+        // 1. Get Values
+        let r1 = parseInt(inputs.r1.value) / 100;
+        let r7 = parseInt(inputs.r7.value) / 100;
+        let r30 = parseInt(inputs.r30.value) / 100;
+        
+        // Basic validation to prevent broken curves (R1 > R7 > R30)
+        if (r7 >= r1) r7 = r1 - 0.01;
+        if (r30 >= r7) r30 = r7 - 0.01;
+
+        const newRatio = parseInt(inputs.newRatio.value) / 100;
+        const oldRet = parseInt(inputs.oldRet.value) / 100;
+
+        // Update Displays
+        displays.r1.textContent = (r1 * 100).toFixed(0) + '%';
+        displays.r7.textContent = (r7 * 100).toFixed(0) + '%';
+        displays.r30.textContent = (r30 * 100).toFixed(0) + '%';
+        displays.newRatio.textContent = (newRatio * 100).toFixed(0) + '%';
+        displays.oldRet.textContent = (oldRet * 100).toFixed(0) + '%';
+
+        // 2. Fit Curve
+        const { a, b } = fitPowerLaw(r1, r7, r30);
+
+        // 3. Calculate "New User M2 Retention"
+        // Logic: Sum of Retention(t) for t = 2 to 31, divided by 30.
+        // Why? 
+        // User acquired on Day 30 enters Month 2 on their Day 2.
+        // User acquired on Day 1 enters Month 2 on their Day 31.
+        let sumRet = 0;
+        let chartData = [];
+        let chartLabels = [];
+
+        // Calculate curve for chart (Day 1 to 60)
+        for (let i = 1; i <= 60; i++) {
+            chartData.push(calculateRetention(i, a, b) * 100);
+            chartLabels.push(i);
+        }
+
+        // Calculate Average M2 Retention
+        for (let t = 2; t <= 31; t++) {
+            sumRet += calculateRetention(t, a, b);
+        }
+        const newUserM2Ret = sumRet / 30;
+
+        // 4. Calculate Total MAU Retention
+        const totalRet = (newRatio * newUserM2Ret) + ((1 - newRatio) * oldRet);
+
+        // 5. Render Results
+        displays.calcNew.textContent = (newUserM2Ret * 100).toFixed(1) + '%';
+        displays.calcTotal.textContent = (totalRet * 100).toFixed(1) + '%';
+
+        // 6. Analysis Text
+        displays.analysis.innerHTML = `
+            <strong>数据解读：</strong><br>
+            基于你设定的留存曲线（拟合指数 b=${b.toFixed(3)}），
+            虽然第30日留存只有 ${(r30*100).toFixed(0)}%，但由于月末进来的新用户在次月仍处于高活跃期（如第30天进来的用户，次月是他的第2天），
+            <strong>拉高了整体均值</strong>。<br><br>
+            这解释了为什么新用户次月留存率（${(newUserM2Ret*100).toFixed(1)}%）通常会是30日留存率的 2 倍左右。
+        `;
+
+        // 7. Update Chart
+        updateChart(chartLabels, chartData);
+    }
+
+    function updateChart(labels, data) {
+        const ctx = document.getElementById('retentionChart').getContext('2d');
+        
+        if (chartInstance) {
+            chartInstance.data.labels = labels;
+            chartInstance.data.datasets[0].data = data;
+            chartInstance.update();
+        } else {
+            chartInstance = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: '拟合留存曲线 (%)',
+                        data: data,
+                        borderColor: '#3498db',
+                        backgroundColor: 'rgba(52, 152, 219, 0.1)',
+                        borderWidth: 2,
+                        fill: true,
+                        pointRadius: 0,
+                        pointHoverRadius: 5
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        x: { title: { display: true, text: '用户生命周期 (天)' } },
+                        y: { title: { display: true, text: '留存率 (%)' }, min: 0, max: 100 }
+                    },
+                    plugins: {
+                        tooltip: {
+                            intersect: false,
+                            mode: 'index'
+                        },
+                        annotation: {
+                            // simple annotation logic if needed
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    // Listeners
+    Object.values(inputs).forEach(input => {
+        input.addEventListener('input', update);
+    });
+
+    // Init
+    update();
+
+</script>
+
+
+</body></html>
